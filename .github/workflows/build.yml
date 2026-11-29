@@ -1,30 +1,152 @@
 name: Build
 
-on: [push, pull_request]
+# 构建与发布：
+#   * 推送到 master 或 1.21.1-neoforge
+#   * 向 master / 1.21.1-neoforge 提 PR
+#   * 推送 v* 标签（例如 v1.2.2-beta、v1.2.2-beta-neoforge）-> 构建完成后自动发布 Release
+#   * 在 Actions 页面手动点击 "Run workflow"
+#
+# 同一个 workflow 同时兼容两条分支：
+#   - master             : Forge 1.20.1 / Java 17
+#   - 1.21.1-neoforge    : NeoForge 1.21.1 / Java 21
+# Java 版本和 loader 名称由 gradle.properties 自动判断，不需要为两条分支各写一份。
+on:
+  push:
+    branches: [ master, 1.21.1-neoforge ]
+    # 建议两条分支使用不同标签，例如 v1.2.2-beta-forge / v1.2.2-beta-neoforge，
+    # 因为 Git 标签是全仓库唯一的，同名标签不能同时指向两个分支。
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ master, 1.21.1-neoforge ]
+  workflow_dispatch:
+
+# 同一分支/标签只保留最新一次运行，旧的自动取消，省额度也免得旧结果覆盖新结果。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 默认最小权限；发布 Release 的 job 单独提权。
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build (${{ github.head_ref || github.ref_name }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.mod-version.outputs.version }}
+      artifact: ${{ steps.mod-version.outputs.artifact }}
+      loader: ${{ steps.detect.outputs.loader }}
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
 
-      - name: Setup JDK 21
+      # 根据 gradle.properties 判断当前分支是 Forge 还是 NeoForge：
+      #   - 有 neo_version  -> NeoForge（Java 21）
+      #   - 否则            -> Forge（Java 17）
+      - name: Detect loader and Java version
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          mc_version=$(sed -n 's/^minecraft_version=//p' gradle.properties | tr -d '[:space:]')
+          if grep -q '^neo_version=' gradle.properties; then
+            loader="NeoForge ${mc_version}"
+            slug="neoforge"
+            java_version="21"
+          else
+            loader="Forge ${mc_version}"
+            slug="forge"
+            java_version="17"
+          fi
+          echo "loader=${loader}" >> "$GITHUB_OUTPUT"
+          echo "slug=${slug}" >> "$GITHUB_OUTPUT"
+          echo "java=${java_version}" >> "$GITHUB_OUTPUT"
+          echo "Building ${loader} with Java ${java_version}"
+
+      - name: Set up JDK ${{ steps.detect.outputs.java }}
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
-          distribution: 'temurin'
+          distribution: temurin
+          java-version: ${{ steps.detect.outputs.java }}
 
-      - name: Setup Gradle
+      # setup-gradle 会缓存 ~/.gradle（wrapper 发行版 + NeoForge/Minecraft 依赖），
+      # 让重复构建从下载几 GB 资源变成只做编译。
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: "${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/1.21.1-neoforge' }}"
 
-      # This is needed to be able to run ./gradlew below
-      # You can run `git update-index --chmod +x gradlew` then remove this step.
-      - name: Make Gradle wrapper executable
+      - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Read mod version
+        id: mod-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^mod_version=//p' gradle.properties | tr -d '[:space:]')
+          if [ -z "$version" ]; then
+            echo "::error::mod_version is missing from gradle.properties"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "artifact=explainstone-${{ steps.detect.outputs.slug }}-${version}" >> "$GITHUB_OUTPUT"
+          echo "Building explainstone ${version}"
+
+      # 只跑 build，不跑 runClient/runServer（需要图形环境/长期运行的进程）。
       - name: Build with Gradle
-        run: ./gradlew build
+        run: ./gradlew build --no-daemon --stacktrace
+
+      - name: List build output
+        run: ls -l build/libs
+
+      - name: Upload mod jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.mod-version.outputs.artifact }}
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+            !build/libs/*-javadoc.jar
+            !build/libs/*-dev.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Release
+    needs: build
+    # 只有推送标签时才发布；PR / 普通提交只做构建。
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download built jar
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: dist
+
+      - name: Create or update GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # 这个 job 没有 checkout（只要产物），gh 无法从 git remote 推断仓库，
+          # 必须用 GH_REPO 显式指定，否则会报 "fatal: not a git repository"。
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          LOADER: ${{ needs.build.outputs.loader }}
+        run: |
+          set -euo pipefail
+          echo "repo=$GH_REPO tag=$TAG loader=$LOADER"
+          ls -l dist
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.jar --repo "$GH_REPO" --clobber
+          else
+            gh release create "$TAG" dist/*.jar \
+              --repo "$GH_REPO" \
+              --title "$TAG ($LOADER)" \
+              --generate-notes
+          fi
