@@ -43,7 +43,7 @@ tracks, and fill a base, a station or an entire server with synchronized music.
 
 ## Good to know
 
-- **Requirements:** Minecraft 1.21.1, NeoForge 21.1.268 or newer, Java 21.
+- **Requirements:** Minecraft 1.21.1, NeoForge 21.1.248 or newer, Java 21.
 - **No music is included.** Every speaker starts empty; you import your own tracks.
 - **Multiplayer:** install the mod on both the client and the server.
 - **Importing:** your system's file dialog is used when available, otherwise an in-game
