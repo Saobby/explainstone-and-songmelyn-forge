@@ -1,0 +1,11 @@
+Explainstone and Songmelyn
+==========================
+
+Author: GINKA_3L96WW1
+Original repository: https://github.com/3L96WW1/explainstone-and-songmelyn
+
+The mod, its textures and its models were created by the author.
+This edition is a port of the Minecraft Forge 1.20.1 edition to NeoForge 1.21.1.
+
+License: Mozilla Public License 2.0 (see LICENSE).
+

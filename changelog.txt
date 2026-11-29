@@ -1,0 +1,9 @@
+1.2.2-beta (NeoForge 1.21.1)
+====
+ - Ported from Minecraft Forge 1.20.1 to NeoForge 1.21.1 (Java 21).
+ - Migrated custom networking from SimpleChannel to CustomPacketPayload + PayloadRegistrar.
+ - Updated block/block entity save-load APIs, config specs, event bus subscriptions and
+   client screen/widget APIs for 1.21.1.
+ - Updated data pack folder names (recipe, loot_table/blocks, advancement/recipes) and
+   switched recipe results to the 1.21 item stack format.
+ - Replaced OggAudioStream with JOrbisAudioStream for 1.21.1 ogg decoding.
